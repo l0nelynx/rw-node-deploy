@@ -7,9 +7,22 @@ templates_repo_url: https://github.com/Mrvibecodic/node-templates
 templates_repo_version: main
 nginx_image: nginx:alpine
 remnanode_image: remnawave/node:latest
-#remnanode_image: ghcr.io/legiz-ru/remnanode-smux:latest
+# remnanode_image: ghcr.io/legiz-ru/remnanode-smux:latest
 custom_core_url: https://github.com/Jolymmiles/Xray-core/releases/latest/download/Xray-linux-64
 docker_pull_policy: always
+remnanode_xray_log_enabled: true
+remnanode_xray_log_dir: /var/log/remnanode
+remnanode_xray_log_run_path: /opt/remnanode/xray-log-run
+remnanode_xray_log_rotate_bytes: 67108864
+remnanode_xray_log_max_archives: 512
+remnanode_xray_log_max_archive_bytes: 4294967296
+remnanode_xray_log_gzip_level: 1
+remnanode_xray_log_nice: 19
+remnanode_xray_log_target_days: 7
+# Additional free space for the OS and Docker, beyond archives and working files.
+remnanode_xray_log_reserve_bytes: 1073741824
+# Legacy file logs outside /var/log to save on the first migration.
+remnanode_xray_log_legacy_paths: []
 fake_site_force_regenerate: false
 service_key_path: "~/.ssh/id_ed25519"
 

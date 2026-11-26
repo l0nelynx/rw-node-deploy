@@ -9,6 +9,19 @@ services:
     restart: always
     volumes:
       - /dev/shm/:/dev/shm/
+{% if remnanode_xray_log_enabled | bool %}
+      - type: bind
+        source: {{ remnanode_xray_log_dir | to_json }}
+        target: /var/log/xray
+        bind:
+          create_host_path: false
+      - type: bind
+        source: {{ remnanode_xray_log_run_path | to_json }}
+        target: /etc/s6-overlay/s6-rc.d/xray-log/run
+        read_only: true
+        bind:
+          create_host_path: false
+{% endif %}
     ulimits:
       nofile:
         soft: 1048576

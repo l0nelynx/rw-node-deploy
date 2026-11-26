@@ -42,6 +42,8 @@ jobs:
         run: yamllint molecule tests .github/workflows/ansible.yml
       - name: Validate task-file references
         run: python tests/assertions/check_tasks_from.py
+      - name: Validate Xray rotation and persisted history on a disposable image
+        run: python tests/assertions/check_xray_log.py
       - name: Validate deployment syntax
         run: |
           ansible-playbook -i inventory_example.ini deploy.yml --syntax-check

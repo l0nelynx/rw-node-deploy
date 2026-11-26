@@ -1,0 +1,174 @@
+---
+- name: Inspect configuration files before applying changes
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: >-
+    {{ ['/opt/remnanode/docker-compose.yml', '/opt/remnanode/.env']
+       + ([remnanode_xray_log_run_path] if remnanode_xray_log_enabled | bool else []) }}
+  register: remnanode_config_files
+
+- name: Keep previous configuration in memory for rollback
+  ansible.builtin.slurp:
+    src: "{{ item.item }}"
+  loop: "{{ remnanode_config_files.results }}"
+  when: item.stat.exists
+  register: remnanode_saved_files
+  no_log: true
+
+- name: Apply Remnanode configuration and check readiness
+  block:
+    - name: Track whether Compose started reconciliation on this run
+      ansible.builtin.set_fact:
+        remnanode_reconcile_started: false
+
+    - name: Create private Xray history directory
+      ansible.builtin.file:
+        path: "{{ remnanode_xray_log_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      when: remnanode_xray_log_enabled | bool
+
+    - name: Install Xray logger
+      ansible.builtin.template:
+        src: xray-log-run.j2
+        dest: "{{ remnanode_xray_log_run_path }}"
+        owner: root
+        group: root
+        mode: '0755'
+        newline_sequence: "\n"
+      register: remnanode_log_run
+      when: remnanode_xray_log_enabled | bool
+
+    - name: Write protected Remnanode environment file
+      ansible.builtin.copy:
+        dest: /opt/remnanode/.env
+        mode: '0600'
+        content: |
+          NODE_PORT={{ panel_control_port | int }}
+          SECRET_KEY={{ remnanode_secret_key }}
+          CUSTOM_CORE_URL={{ custom_core_url }}
+      register: remnanode_env_write
+      no_log: true
+
+    - name: Validate candidate before atomically replacing Remnanode Compose
+      ansible.builtin.template:
+        src: docker-compose.yml.j2
+        dest: /opt/remnanode/docker-compose.yml
+        mode: '0644'
+        validate: docker compose --project-directory /opt/remnanode -f %s config -q
+      register: remnanode_compose_write
+
+    - name: Validate effective Compose including the environment on every run
+      ansible.builtin.command:
+        argv: [docker, compose, config, -q]
+        chdir: /opt/remnanode
+      changed_when: false
+
+    - name: Detect an older bind-mounted script after an interrupted deployment
+      ansible.builtin.command:
+        argv: [docker, exec, "{{ remnanode_previous.container.Id }}", sha1sum, /etc/s6-overlay/s6-rc.d/xray-log/run]
+      register: remnanode_mounted_run
+      changed_when: false
+      when:
+        - remnanode_xray_log_enabled | bool
+        - remnanode_previous.exists and remnanode_previous.container.State.Running
+        - remnanode_previous.container.Mounts | selectattr('Destination', 'equalto', '/etc/s6-overlay/s6-rc.d/xray-log/run') | list | length > 0
+
+    - name: Save container-local history on the first transition to mounted logs
+      when:
+        - remnanode_xray_log_enabled | bool
+        - remnanode_log_preflight.stdout | from_json | length > 0
+      block:
+        - name: Create private migration directory separate from active history
+          ansible.builtin.tempfile:
+            state: directory
+            path: /opt/remnanode
+            prefix: log-migration-
+          register: remnanode_migration_dir
+
+        - name: Stop the previous container for a consistent final copy
+          ansible.builtin.command:
+            argv: [docker, stop, "{{ remnanode_previous.container.Id }}"]
+          register: remnanode_migration_stop
+          changed_when: true
+          when: remnanode_previous.container.State.Running
+
+        - name: Create migration source parent directories
+          ansible.builtin.file:
+            path: "{{ remnanode_migration_dir.path }}{{ item | dirname }}"
+            state: directory
+            mode: '0700'
+          loop: "{{ remnanode_log_preflight.stdout | from_json }}"
+
+        - name: Preserve previous logs under their original paths
+          ansible.builtin.command:
+            argv: [docker, cp, "{{ remnanode_previous.container.Id }}:{{ item }}", "{{ remnanode_migration_dir.path }}{{ item }}"]
+          loop: "{{ remnanode_log_preflight.stdout | from_json }}"
+          changed_when: true
+
+    - name: Mark the start of Compose reconciliation
+      ansible.builtin.set_fact:
+        remnanode_reconcile_started: true
+
+    - name: Start the validated project and verify services
+      ansible.builtin.import_tasks: start_remnanode.yml
+
+  rescue:
+    - name: Restore previous Remnanode configuration
+      ansible.builtin.copy:
+        content: "{{ item.content | b64decode }}"
+        dest: "{{ item.source }}"
+        mode: "{{ item.item.stat.mode }}"
+      loop: "{{ remnanode_saved_files.results }}"
+      when: item.content is defined
+      no_log: true
+
+    - name: Recover previous service with its original local image
+      ansible.builtin.command:
+        argv: [docker, compose, -f, docker-compose.yml, -f, '-', up, -d, --pull, never, --force-recreate, remnanode]
+        stdin: "{{ {'services': {'remnanode': {'image': remnanode_previous.container.Image}}} | to_json }}"
+        chdir: /opt/remnanode
+      when:
+        - remnanode_previous.exists
+        - remnanode_reconcile_started
+      changed_when: true
+
+    - name: Restart the original container if the migration copy failed
+      ansible.builtin.command:
+        argv: [docker, start, "{{ remnanode_previous.container.Id }}"]
+      when:
+        - remnanode_previous.exists and remnanode_previous.container.State.Running
+        - not remnanode_reconcile_started
+        - remnanode_xray_log_enabled | bool and remnanode_log_preflight.stdout | from_json | length > 0
+      changed_when: true
+
+    - name: Stop failed new installation or restore previously stopped state
+      ansible.builtin.command:
+        argv: [docker, compose, stop, remnanode]
+        chdir: /opt/remnanode
+      when:
+        - remnanode_reconcile_started
+        - not remnanode_previous.exists or not remnanode_previous.container.State.Running
+      changed_when: true
+
+    - name: Verify recovered control port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ remnanode_previous.container.Config.Env | select('match', '^NODE_PORT=') | first | regex_replace('^NODE_PORT=', '') | int }}"
+        timeout: 60
+      when: remnanode_previous.exists and remnanode_previous.container.State.Running
+
+    - name: Remove newly introduced logger script after rolling back to the stock logger
+      ansible.builtin.file:
+        path: "{{ remnanode_xray_log_run_path }}"
+        state: absent
+      when:
+        - remnanode_xray_log_enabled | bool
+        - remnanode_previous.exists
+        - not remnanode_config_files.results[-1].stat.exists
+
+    - name: Stop rollout after unsuccessful reconciliation
+      ansible.builtin.fail:
+        msg: "Remnanode deployment failed at '{{ ansible_failed_task.name }}'. Check the preceding error. Any migration copies and host history were retained."

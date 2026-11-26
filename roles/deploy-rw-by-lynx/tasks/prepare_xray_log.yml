@@ -1,0 +1,93 @@
+---
+- name: Validate Xray rotation settings
+  ansible.builtin.assert:
+    that:
+      - (item.value | string) is match('^[0-9]+$')
+      - item.minimum | int <= item.value | int <= item.maximum | int
+    fail_msg: "Invalid {{ item.name }} (expected {{ item.minimum }} through {{ item.maximum }})."
+  loop:
+    - {name: rotate_bytes, value: "{{ remnanode_xray_log_rotate_bytes }}", minimum: 4096, maximum: 268435455}
+    - {name: max_archives, value: "{{ remnanode_xray_log_max_archives }}", minimum: 1, maximum: 4294967295}
+    - name: max_archive_bytes
+      value: "{{ remnanode_xray_log_max_archive_bytes }}"
+      # Allow for gzip overhead on an incompressible block.
+      minimum: "{{ remnanode_xray_log_rotate_bytes | int + remnanode_xray_log_rotate_bytes | int // 1000 + 64 }}"
+      maximum: 18446744073709551615
+    - {name: gzip_level, value: "{{ remnanode_xray_log_gzip_level }}", minimum: 1, maximum: 9}
+    - {name: nice, value: "{{ remnanode_xray_log_nice }}", minimum: 0, maximum: 19}
+    - {name: target_days, value: "{{ remnanode_xray_log_target_days }}", minimum: 1, maximum: 2147483647}
+    - {name: reserve_bytes, value: "{{ remnanode_xray_log_reserve_bytes }}", minimum: 1, maximum: 18446744073709551615}
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Validate bind sources and legacy path list
+  ansible.builtin.assert:
+    that:
+      - remnanode_xray_log_dir is match('^/([a-zA-Z0-9_.-]+/)+[a-zA-Z0-9_.-]+$')
+      - remnanode_xray_log_run_path is match('^/([a-zA-Z0-9_.-]+/)+[a-zA-Z0-9_.-]+$')
+      - remnanode_xray_log_legacy_paths is sequence
+      - remnanode_xray_log_legacy_paths is not string
+      - remnanode_xray_log_legacy_paths is not mapping
+      - docker_pull_policy in ['always', 'missing', 'never', 'policy']
+
+- name: Inspect locally cached target image
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, '{% raw %}{{.Id}}{% endraw %}', "{{ remnanode_image }}"]
+  register: remnanode_cached_image
+  failed_when: remnanode_cached_image.rc != 0 and 'No such' not in remnanode_cached_image.stderr
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Pull the target before validating its immutable image ID
+  ansible.builtin.command:
+    argv: [docker, pull, "{{ remnanode_image }}"]
+  register: remnanode_pull
+  changed_when: "'Downloaded newer image' in remnanode_pull.stdout"
+  when:
+    - not ansible_check_mode
+    - >-
+      docker_pull_policy == 'always' or
+      (docker_pull_policy != 'never' and
+       (remnanode_cached_image.rc != 0 or
+        ('@' not in remnanode_image and (':' not in remnanode_image.split('/')[-1] or remnanode_image.endswith(':latest')))))
+
+- name: Resolve exact target image ID
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, '{% raw %}{{.Id}}{% endraw %}', "{{ remnanode_image }}"]
+  register: remnanode_target
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Inspect active mounts, log directory, migration sources and free space
+  ansible.builtin.script:
+    cmd: >-
+      xray-log-preflight.py {{ remnanode_xray_log_dir | quote }} {{ remnanode_xray_log_run_path | quote }}
+      {{ remnanode_previous.container.Id | default('') | quote }} {{ remnanode_xray_log_max_archive_bytes | int }}
+      {{ remnanode_xray_log_rotate_bytes | int }} {{ remnanode_xray_log_reserve_bytes | int }}
+      {{ remnanode_xray_log_legacy_paths | to_json | quote }}
+    executable: python3
+  register: remnanode_log_preflight
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode or remnanode_project.stat.exists
+
+- name: Test stock wiring, rotation, gzip, continuity and pruning on exact image IDs
+  ansible.builtin.command:
+    argv:
+      - docker
+      - run
+      - --rm
+      - --network=none
+      - --entrypoint=/usr/bin/timeout
+      - "{{ item }}"
+      - --kill-after=3
+      - '45'
+      - /bin/sh
+      - -ceu
+      - "{{ lookup('ansible.builtin.file', 'check-xray-log.sh') }}"
+      - check-xray-log
+      - "{{ lookup('ansible.builtin.template', 'xray-log-run.j2') }}"
+  loop: >-
+    {{ ([remnanode_previous.container.Image | default(''), remnanode_target.stdout] | reject('equalto', '') | unique | list)
+       if remnanode_xray_log_enabled | bool and not ansible_check_mode else [] }}
+  changed_when: false

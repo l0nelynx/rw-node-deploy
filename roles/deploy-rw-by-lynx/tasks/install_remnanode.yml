@@ -11,6 +11,11 @@
     fail_msg: rw_endpoint, rw_token, and rw_config_uuid are required for Remnawave v3 deployment.
   no_log: true
 
+- name: Inspect existing Remnanode project directory
+  ansible.builtin.stat:
+    path: /opt/remnanode
+  register: remnanode_project
+
 - name: Create Remnanode project directory
   ansible.builtin.file:
     path: /opt/remnanode
@@ -25,6 +30,7 @@
       Authorization: "Bearer {{ rw_token }}"
     return_content: true
     status_code: [200]
+  check_mode: false
   register: inbounds_response
   changed_when: false
   no_log: true
@@ -55,6 +61,7 @@
       Authorization: "Bearer {{ rw_token }}"
     return_content: true
     status_code: [200]
+  check_mode: false
   register: nodes_response
   changed_when: false
   no_log: true
@@ -138,23 +145,37 @@
   when: keygen_response is not skipped
   no_log: true
 
-- name: Write protected Remnanode environment file
-  ansible.builtin.copy:
-    dest: /opt/remnanode/.env
-    mode: '0600'
-    content: |
-      NODE_PORT={{ panel_control_port | int }}
-      SECRET_KEY={{ remnanode_secret_key }}
-      CUSTOM_CORE_URL={{ custom_core_url }}
-  register: remnanode_env_write
+- name: Validate Xray logging switch
+  ansible.builtin.assert:
+    that: remnanode_xray_log_enabled | string | lower in ['true', 'false']
+
+- name: Locate previous Remnanode container
+  ansible.builtin.command:
+    argv: [docker, ps, --all, --quiet, --no-trunc, --filter, 'name=^/remnanode$']
+  register: remnanode_previous_id
+  when: not ansible_check_mode or remnanode_project.stat.exists
+  check_mode: false
+  changed_when: false
+
+- name: Inspect previous Remnanode container and image
+  ansible.builtin.command:
+    argv: [docker, inspect, "{{ remnanode_previous_id.stdout }}"]
+  register: remnanode_inspect
+  when: remnanode_previous_id.stdout | default('') | length > 0
+  check_mode: false
+  changed_when: false
   no_log: true
 
-- name: Render Remnanode Docker Compose project
-  ansible.builtin.template:
-    src: docker-compose.yml.j2
-    dest: /opt/remnanode/docker-compose.yml
-    mode: '0644'
-  register: remnanode_compose_write
+- name: Remember previous container state for migration and rollback
+  ansible.builtin.set_fact:
+    remnanode_previous:
+      exists: "{{ remnanode_previous_id.stdout | default('') | length > 0 }}"
+      container: "{{ remnanode_inspect.stdout | from_json | first if remnanode_previous_id.stdout | default('') else {} }}"
+  no_log: true
+
+- name: Prepare persistent Xray logging
+  ansible.builtin.import_tasks: prepare_xray_log.yml
+  when: remnanode_xray_log_enabled | bool
 
 - name: Create Remnawave node when absent
   ansible.builtin.uri:
@@ -220,42 +241,38 @@
   changed_when: true
   no_log: true
 
-- name: Pull and reconcile Remnanode container
-  community.docker.docker_compose_v2:
-    project_src: /opt/remnanode
-    state: present
-    pull: "{{ docker_pull_policy }}"
-    recreate: >-
-      {{ 'always' if (force_reinstall | default(false) | bool
-         or remnanode_env_write.changed or remnanode_compose_write.changed) else 'auto' }}
-  register: remnanode_compose
+- name: Reconcile Remnanode project with rollback
+  ansible.builtin.import_tasks: reconcile_remnanode.yml
+  when: not ansible_check_mode
 
-- name: Record deployed Remnanode image ID
-  ansible.builtin.command:
-    argv: [docker, image, inspect, --format, '{% raw %}{{.Id}}{% endraw %}', "{{ remnanode_image }}"]
-  register: remnanode_image_id
-  changed_when: false
+- name: Preview configuration changes in an existing project
+  when: ansible_check_mode and remnanode_project.stat.exists
+  block:
+    - name: Predict private history directory changes
+      ansible.builtin.file:
+        path: "{{ remnanode_xray_log_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      when: remnanode_xray_log_enabled | bool
 
-- name: Report deployed Remnanode image ID
+    - name: Preview the logger script
+      ansible.builtin.template:
+        src: xray-log-run.j2
+        dest: "{{ remnanode_xray_log_run_path }}"
+        owner: root
+        group: root
+        mode: '0755'
+      when: remnanode_xray_log_enabled | bool
+
+    - name: Preview Remnanode Compose
+      ansible.builtin.template:
+        src: docker-compose.yml.j2
+        dest: /opt/remnanode/docker-compose.yml
+        mode: '0644'
+
+- name: Report deferred checks during a dry run
   ansible.builtin.debug:
-    msg: "Remnanode image ID: {{ remnanode_image_id.stdout }}"
-  changed_when: false
-
-- name: Wait for Remnanode control port
-  ansible.builtin.wait_for:
-    host: 127.0.0.1
-    port: "{{ panel_control_port | int }}"
-    timeout: 60
-
-- name: Verify Remnanode container is running
-  ansible.builtin.command:
-    argv: [docker, compose, ps, --status, running, --services]
-  args:
-    chdir: /opt/remnanode
-  register: remnanode_running_services
-  changed_when: false
-
-- name: Require running Remnanode container
-  ansible.builtin.assert:
-    that: "'remnanode' in remnanode_running_services.stdout_lines"
-    fail_msg: Remnanode container did not reach the running state.
+    msg: "Dry run: pulling and probing the image, Compose validation, migration and runtime checks require a normal run."
+  when: ansible_check_mode

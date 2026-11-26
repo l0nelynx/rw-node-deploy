@@ -1,0 +1,85 @@
+---
+- name: Pull and reconcile Remnanode container
+  community.docker.docker_compose_v2:
+    project_src: /opt/remnanode
+    state: present
+    pull: "{{ 'never' if remnanode_xray_log_enabled | bool else docker_pull_policy }}"
+    recreate: >-
+      {{ 'always' if (force_reinstall | default(false) | bool
+         or remnanode_log_run is changed or remnanode_env_write.changed or remnanode_compose_write.changed
+         or (remnanode_mounted_run is not skipped and remnanode_mounted_run.stdout.split()[0] !=
+             remnanode_config_files.results[-1].stat.checksum)) else 'auto' }}
+  register: remnanode_compose
+
+- name: Wait for Remnanode control port
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ panel_control_port | int }}"
+    timeout: 60
+
+- name: Verify Remnanode container is running
+  ansible.builtin.command:
+    argv: [docker, compose, ps, --status, running, --services]
+  args:
+    chdir: /opt/remnanode
+  register: remnanode_running_services
+  changed_when: false
+
+- name: Require running Remnanode container
+  ansible.builtin.assert:
+    that: "'remnanode' in remnanode_running_services.stdout_lines"
+    fail_msg: Remnanode container did not reach the running state.
+
+- name: Record the actual running image
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, '{% raw %}{{.Image}}{% endraw %}', remnanode]
+  register: remnanode_running_image
+  changed_when: false
+
+- name: Require the preflighted image
+  ansible.builtin.assert:
+    that: remnanode_running_image.stdout == remnanode_target.stdout
+    fail_msg: The image tag changed after the logging probe.
+  when: remnanode_xray_log_enabled | bool
+
+- name: Report deployed Remnanode image and registry digests
+  ansible.builtin.command:
+    argv: [docker, image, inspect, --format, '{% raw %}{{.Id}} {{json .RepoDigests}}{% endraw %}', "{{ remnanode_running_image.stdout }}"]
+  register: remnanode_deployed_image
+  changed_when: false
+
+- name: Show verified image identity
+  ansible.builtin.debug:
+    msg: "{{ remnanode_deployed_image.stdout }}"
+
+- name: Verify supervised Xray and persistent logger without reading access records
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - remnanode
+      - /bin/sh
+      - -ceu
+      - |
+        service=/run/service
+        test "$(/command/s6-svstat -o up "$service/xray")" = true
+        pid=$(/command/s6-svstat -o pid "$service/xray-log")
+        printf '%s\0' /command/s6-log -b "$@" /var/log/xray | cmp -s - "/proc/$pid/cmdline"
+        grep -Eq '^Uid:[[:space:]]+0[[:space:]]+0[[:space:]]' "/proc/$pid/status"
+        grep -Eq '^Gid:[[:space:]]+0[[:space:]]+0[[:space:]]' "/proc/$pid/status"
+        test "$(stat -c '%a:%u:%g' /var/log/xray)" = 700:0:0
+        test -f /var/log/xray/current
+        test -z "$(find /var/log/xray -maxdepth 1 -type f -perm /077 -print -quit)"
+        sleep 2
+        test "$pid" = "$(/command/s6-svstat -o pid "$service/xray-log")"
+      - check-logger
+      - "n{{ remnanode_xray_log_max_archives | int }}"
+      - "s{{ remnanode_xray_log_rotate_bytes | int }}"
+      - "S{{ remnanode_xray_log_max_archive_bytes | int }}"
+      - "!nice -n {{ remnanode_xray_log_nice | int }} gzip -{{ remnanode_xray_log_gzip_level | int }}n"
+  register: remnanode_logger_health
+  until: remnanode_logger_health.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false
+  when: remnanode_xray_log_enabled | bool

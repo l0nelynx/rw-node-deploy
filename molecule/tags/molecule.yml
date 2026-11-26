@@ -50,6 +50,8 @@ provisioner:
         templates_repo_url: file:///opt/rw-test/template-repo
         templates_repo_version: main
         nginx_image: nginx:alpine
+        # This API fixture implements only the control port.
+        remnanode_xray_log_enabled: false
         remnanode_image: rw-test/remnanode:local
         custom_core_url: https://example.test/tag-core
         docker_pull_policy: never
