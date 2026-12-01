@@ -17,8 +17,10 @@ work=$(mktemp -d)
 cd "$work"
 printf '%s\n' "$1" > run
 chmod 755 run
-# Parse the real configured arguments before exercising rotation at small sizes.
-./run </dev/null
+# Exercise the same pipe lifecycle as the supervised Xray producer.
+echo 'Checking logger startup and shutdown' >&2
+printf '%s\n' 'synthetic startup' | ./run
+grep -Fxq 'synthetic startup' "$logs/current"
 awk 'BEGIN { for (i=1; i<=2000; i++) printf "synthetic connection %06d %06d\n", i, i*19 }' > input
 for policy in sequence count bytes; do
     case "$policy" in
@@ -30,7 +32,8 @@ for policy in sequence count bytes; do
     sed -E -e "s/^    n[0-9]+/    n$n/" -e 's/^    s[0-9]+/    s4096/' \
         -e "s/^    S[0-9]+/    S$budget/" -e "s|$logs$|$work/$policy|" run > test-run
     chmod 755 test-run
-    ./test-run < input
+    echo "Checking rotation policy: $policy" >&2
+    cat input | ./test-run
     set -- "$policy"/@*.s
     test -f "$1"
     gzip -t "$@"
