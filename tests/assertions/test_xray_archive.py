@@ -56,9 +56,12 @@ class ArchiveTest(unittest.TestCase):
         self.assertEqual(gzip.decompress(target.read_bytes()), b"different")
         target.unlink()
         source.write_bytes(gzip.compress(b"bad")[:-5])
+        healthy, copied = self.block(2, b"still collected")
         self.invoke(success=False)
         self.assertTrue(source.exists())
         self.assertFalse(target.exists())
+        self.assertFalse(healthy.exists())
+        self.assertEqual(gzip.decompress(copied.read_bytes()), b"still collected")
 
     def test_count_bytes_and_oversized_block(self):
         blocks = [self.block(i, os.urandom(500)) for i in range(5)]

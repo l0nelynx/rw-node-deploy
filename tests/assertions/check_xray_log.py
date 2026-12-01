@@ -86,18 +86,20 @@ def main():
                             "while ! test -p /tmp/input; do sleep 0.1; done; cat > /tmp/input",
                             input="\n".join(batch) + "\n")
                     for _ in range(50):
-                        if any(batch[-1] in p.read_text().splitlines() for p in [*logs.glob("@*.s"), logs / "current"] if p.is_file()):
+                        command(sys.executable, str(ROLE / "files/xray-archive.py"), str(logs), str(archive), "1", "512", "10000000")
+                        history = []
+                        for path in sorted(archive.glob("@*.gz")):
+                            with gzip.open(path, "rt") as block:
+                                history.extend(block.read().splitlines())
+                        try:
+                            current = (logs / "current").read_text().splitlines()
+                        except FileNotFoundError:  # s6 is replacing current.
+                            current = []
+                        if history and history + current == expected and not list(logs.glob("@*.s")):
                             break
                         time.sleep(0.1)
                     else:
-                        raise AssertionError("Logger did not write the final synthetic record")
-                    command(sys.executable, str(ROLE / "files/xray-archive.py"), str(logs), str(archive), "1", "512", "10000000")
-                    history = []
-                    for path in sorted(archive.glob("@*.gz")):
-                        with gzip.open(path, "rt") as block:
-                            history.extend(block.read().splitlines())
-                    assert history and not list(logs.glob("@*.s"))
-                    assert history + (logs / "current").read_text().splitlines() == expected
+                        raise AssertionError("Gzip history and current did not reproduce the synthetic input sequence")
             finally:
                 command("docker", "stop", cid)
                 command("docker", "rm", cid)

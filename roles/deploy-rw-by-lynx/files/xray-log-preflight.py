@@ -35,7 +35,9 @@ def check_sources(logs, run, archive):
     for path in (logs, run, PROJECT / "xray-archive.py"):
         require(archive != path and archive not in path.parents and path not in archive.parents,
                 "Use a separate, dedicated host archive directory")
-    require(run != PROJECT / "xray-archive.py", "Logger path conflicts with the host archiver")
+    helper = PROJECT / "xray-archive.py"
+    require(run != helper and logs != helper and logs not in helper.parents and helper not in logs.parents,
+            "Logger paths conflict with the host archiver")
     if archive.exists():
         require(archive.is_dir(), f"Expected an archive directory: {archive}")
         for entry in archive.iterdir():
@@ -70,7 +72,8 @@ def check_sources(logs, run, archive):
                     pattern = token.strip('"')
                     if pattern.startswith("/"):
                         # Match path components independently (a glob cannot span '/').
-                        for path in [logs, logs / "current", logs / ("@" + "0" * 24 + ".s")]:
+                        for path in [logs, logs / "current", logs / ("@" + "0" * 24 + ".s"),
+                                     archive, archive / ("@" + "0" * 24 + ".s.gz")]:
                             parts = Path(pattern).parts
                             if len(parts) == len(path.parts):
                                 require(not all(fnmatch.fnmatchcase(p, g) for p, g in zip(path.parts, parts)),

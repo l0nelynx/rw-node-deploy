@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import sys
+import zlib
 
 
 BLOCK = re.compile(r"@[0-9a-f]{24}\.[su]")
@@ -89,10 +90,19 @@ def run(queue, destination, level, count, budget):
         try:
             temporary.unlink(missing_ok=True)
             prune(destination, count, budget)
+            failed = 0
             for source in sorted(queue.iterdir()):
                 if BLOCK.fullmatch(source.name):
-                    archive_block(source, destination, temporary, level, budget, directory_fd)
+                    try:
+                        archive_block(source, destination, temporary, level, budget, directory_fd)
+                    except (ValueError, EOFError, gzip.BadGzipFile, zlib.error, FileNotFoundError) as error:
+                        print(f"{source.name}: {error}", file=sys.stderr)
+                        temporary.unlink(missing_ok=True)
+                        failed += 1
+                        continue
                     prune(destination, count, budget)
+            if failed:
+                raise SystemExit(f"Could not archive {failed} completed block(s); see messages above")
         finally:
             temporary.unlink(missing_ok=True)
             os.fsync(directory_fd)
