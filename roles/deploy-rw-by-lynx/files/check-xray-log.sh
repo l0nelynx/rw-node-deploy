@@ -21,15 +21,15 @@ chmod 755 run
 echo 'Checking logger startup and shutdown' >&2
 printf '%s\n' 'synthetic startup' | ./run
 grep -Fxq 'synthetic startup' "$logs/current"
-awk 'BEGIN { for (i=1; i<=2000; i++) printf "synthetic connection %06d %06d\n", i, i*19 }' > input
+awk 'BEGIN { for (i=1; i<=12000; i++) printf "synthetic connection %06d %06d\n", i, i*19 }' > input
 for policy in sequence count bytes; do
     case "$policy" in
         sequence) n=100; budget=1000000 ;;
         count) n=2; budget=1000000 ;;
-        bytes) n=100; budget=4600 ;;
+        bytes) n=100; budget=35000 ;;
     esac
     mkdir "$policy"
-    sed -E -e "s/^    n[0-9]+/    n$n/" -e 's/^    s[0-9]+/    s4096/' \
+    sed -E -e "s/^    n[0-9]+/    n$n/" -e 's/^    s[0-9]+/    s32768/' \
         -e "s/^    S[0-9]+/    S$budget/" -e "s|$logs$|$work/$policy|" run > test-run
     chmod 755 test-run
     echo "Checking rotation policy: $policy" >&2
@@ -40,7 +40,11 @@ for policy in sequence count bytes; do
     gzip -dc "$@" > retained
     cat "$policy/current" >> retained
     case "$policy" in
-        sequence) full_count=$#; cmp input retained ;;
+        sequence)
+            full_count=$#
+            awk '$3 + 0 != NR {printf "Xray rotation mismatch: expected record %d, got %s\n", NR, $3; exit 1}' retained >&2
+            cmp input retained >&2
+            ;;
         count) test "$#" -eq 2 && test "$#" -lt "$full_count" || exit 1 ;;
         bytes)
             test "$#" -lt "$full_count"
