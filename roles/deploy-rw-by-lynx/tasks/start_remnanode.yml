@@ -73,10 +73,9 @@
         sleep 2
         test "$pid" = "$(/command/s6-svstat -o pid "$service/xray-log")"
       - check-logger
-      - "n{{ remnanode_xray_log_max_archives | int }}"
+      - "n{{ remnanode_xray_log_queue_files | int }}"
       - "s{{ remnanode_xray_log_rotate_bytes | int }}"
-      - "S{{ remnanode_xray_log_max_archive_bytes | int }}"
-      - "!nice -n {{ remnanode_xray_log_nice | int }} gzip -{{ remnanode_xray_log_gzip_level | int }}n"
+      - "S{{ remnanode_xray_log_queue_bytes | int }}"
   register: remnanode_logger_health
   until: remnanode_logger_health.rc == 0
   retries: 12

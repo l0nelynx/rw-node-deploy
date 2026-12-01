@@ -7,7 +7,7 @@ logs=/var/log/xray
 test "$(id -u):$(id -g)" = 0:0
 test -x /command/s6-log
 test -x /command/with-contenv
-for program in xlogs gzip nice execlineb; do command -v "$program" >/dev/null; done
+command -v xlogs >/dev/null
 grep -Fq "$logs/current" "$(command -v xlogs)"
 test "$(cat "$services/xray-log/consumer-for")" = xray
 grep -Fq 'exec 2>&1' "$services/xray/run"
@@ -26,7 +26,7 @@ for policy in sequence count bytes; do
     case "$policy" in
         sequence) n=100; budget=1000000 ;;
         count) n=2; budget=1000000 ;;
-        bytes) n=100; budget=35000 ;;
+        bytes) n=100; budget=100000 ;;
     esac
     mkdir "$policy"
     sed -E -e "s/^    n[0-9]+/    n$n/" -e 's/^    s[0-9]+/    s32768/' \
@@ -36,8 +36,7 @@ for policy in sequence count bytes; do
     cat input | ./test-run
     set -- "$policy"/@*.s
     test -f "$1"
-    gzip -t "$@"
-    gzip -dc "$@" > retained
+    cat "$@" > retained
     cat "$policy/current" >> retained
     case "$policy" in
         sequence)

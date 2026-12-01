@@ -214,10 +214,12 @@ are preserved and the previously running container is brought back up.
 ## Ротация логов Xray в Remnanode
 
 Тег `remnanode` сохраняет stdout/stderr Xray на хосте в `/var/log/remnanode`.
-Штатный `s6-log` пишет в `current`, ротирует блоки примерно по 64 MiB и сжимает
-завершённые блоки через `nice -n 19 gzip -1n`. Старейшие архивы удаляются при
-достижении одного из двух лимитов — 512 файлов или 4 GiB. Низкоприоритетный
-компрессор запускается только при ротации. Формат строк Xray сохраняется.
+Штатный `s6-log` официального образа пишет в `current` и ротирует текстовые
+блоки примерно по 64 MiB. На хосте таймер `remnanode-xray-archive.timer`
+запускает архивацию через минуту после завершения предыдущего запуска.
+Завершённые блоки попадают в `/var/log/remnanode-archive` в формате gzip.
+Старейшие gzip-файлы удаляются при превышении 512 файлов или 4 GiB.
+Для очереди до сжатия выделен отдельный 1 GiB, максимум 32 блока.
 
 ### Подготовка одной ноды
 
@@ -246,12 +248,14 @@ are preserved and the previously running container is brought back up.
 | --- | --- | --- |
 | `remnanode_xray_log_enabled` | `true` | Включает постоянную историю и управляемый скрипт |
 | `remnanode_xray_log_dir` | `/var/log/remnanode` | Выделенный каталог, root:root, 0700 |
+| `remnanode_xray_log_archive_dir` | `<remnanode_xray_log_dir>-archive` | Отдельный каталог gzip на хосте, root:root, 0700 |
+| `remnanode_xray_log_queue_bytes` / `remnanode_xray_log_queue_files` | `1073741824` / `32` | Ограничения очереди завершённых блоков до сжатия |
 | `remnanode_xray_log_run_path` | `/opt/remnanode/xray-log-run` | Исполняемый файл, в контейнере доступен только для чтения |
 | `remnanode_xray_log_rotate_bytes` | `67108864` | Порог ротации активного файла |
 | `remnanode_xray_log_max_archives` | `512` | Предел числа архивов |
 | `remnanode_xray_log_max_archive_bytes` | `4294967296` | Бюджет архивов в байтах |
 | `remnanode_xray_log_gzip_level` / `remnanode_xray_log_nice` | `1` / `19` | Сжатие и приоритет компрессора |
-| `remnanode_xray_log_reserve_bytes` | `1073741824` | Свободный резерв для системы и Docker сверх бюджета и трёх рабочих блоков |
+| `remnanode_xray_log_reserve_bytes` | `1073741824` | Резерв свободного места сверх очереди, gzip-истории и рабочих файлов |
 | `remnanode_xray_log_target_days` | `7` | Целевая глубина истории при обычной нагрузке |
 
 Проверьте зависимости проекта, зафиксируйте тег или digest в `remnanode_image`
@@ -266,7 +270,7 @@ ansible-playbook -i hosts deploy.yml --tags remnanode --limit CANARY
 
 Роль проверяет старый и выбранный образы по их локальным ID в одноразовых
 контейнерах без сети. Изолированная проверка использует синтетические строки,
-проверяет gzip, целостность последовательности и вытеснение старых архивов
+проверяет целостность последовательности и вытеснение старых блоков очереди
 по каждому лимиту. При конфликте mounts, несовместимом логгере или нехватке
 места рабочий контейнер продолжает работать. После проверки Compose и запуска
 роль проверяет порт, Xray и аргументы процесса s6-log. ID и registry digest
@@ -286,16 +290,22 @@ cd /opt/remnanode && docker compose config -q
 docker exec remnanode date
 docker exec remnanode xlogs
 sudo tail -F /var/log/remnanode/current
-sudo du -sh /var/log/remnanode
-df -h /var/log/remnanode
+systemctl list-timers remnanode-xray-archive.timer
+sudo journalctl -u remnanode-xray-archive.service -n 20
+sudo du -sh /var/log/remnanode /var/log/remnanode-archive
+df -h /var/log/remnanode /var/log/remnanode-archive
+sudo find /var/log/remnanode-archive -maxdepth 1 -name '@*.gz' \
+  -exec zgrep -HiE 'bittorrent|TORRENT_TRACKERS|TORRENT_DHT' {} +
 sudo find /var/log/remnanode -maxdepth 1 -type f \
   \( -name 'current' -o -name '@*.s' -o -name '@*.u' \) \
   -exec zgrep -HiE 'bittorrent|TORRENT_TRACKERS|TORRENT_DHT' {} +
 ```
 
-Архивы сортируются по имени TAI64N, после них читают `current`.
-Новые завершённые `.s` содержат gzip. Аварийные `.u` и старые `.s` могут
-содержать обычный текст. Оставьте имена и служебные файлы под управлением s6.
+Для хронологического чтения объедините блоки обоих каталогов по имени TAI64N,
+затем прочитайте `current`. Архиватор обрабатывает завершённые `.s` и аварийные
+`.u`, проверяет распакованное содержимое и сохраняет gzip до удаления исходника.
+Старые gzip-блоки переносятся без повторного сжатия. При сбое проверьте журнал
+сервиса; запустить повторную обработку можно через `sudo systemctl start remnanode-xray-archive.service`.
 После штатного restart и после изменения параметра ротации проверьте доступность
 прежних записей и появление новых. Повторите тот же playbook и сравните
 `docker inspect -f '{{.Id}}' remnanode` до и после — ID должен совпасть.
@@ -305,12 +315,15 @@ sudo find /var/log/remnanode -maxdepth 1 -type f \
 замера. Сопоставьте сжатый размер с объёмом после `gzip -dc`. Стартовый бюджет
 равен сжатым байтам за сутки × числу целевых суток × 1,25. Так же проверьте
 лимит количества по наблюдаемому числу ротаций и учтите аварийные `.u`.
+Очередь должна вмещать пиковый поток за интервал таймера и время обработки,
+с запасом на простой архиватора. При переполнении s6 удалит старейшие блоки,
+даже если хост ещё не успел их сжать. Следите за ошибками сервиса и ростом очереди.
 Через неделю подтвердите глубину по времени самой ранней доступной записи.
 При малой нагрузке данные могут храниться дольше.
 
 Следите за свободным местом, CPU, I/O wait, `/proc/pressure/io` и задержками
-клиента во время ротации. Из-за блокирующего режима `-b` сбой записи или
-компрессора может задерживать Xray. `current`, промежуточные файлы и миграционная
+клиента во время ротации. Из-за блокирующего режима `-b` сбой записи
+может задерживать Xray. `current`, очередь, временный gzip и миграционная
 копия занимают место сверх бюджета архивов. История даёт сведения о подключениях.
 Для точного сопоставления исходящего локального порта NAT с аккаунтом нужны
 дополнительные данные.
@@ -319,8 +332,8 @@ sudo find /var/log/remnanode -maxdepth 1 -type f \
 
 Установите `remnanode_xray_log_enabled: false` в её `host_vars` или передайте
 флаг для одного запуска. При необходимости укажите ранее проверенный digest
-образа. Compose пересоздаст сервис со штатным логгером, история и миграционные
-копии останутся на хосте.
+образа. Compose пересоздаст сервис со штатным логгером, роль остановит таймер.
+Сжатая история, очередь и миграционные копии останутся на хосте.
 
 ```bash
 ansible-playbook -i hosts deploy.yml --tags remnanode --limit CANARY \

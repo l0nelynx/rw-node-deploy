@@ -1,0 +1,28 @@
+---
+- name: Create private host gzip archive directory
+  ansible.builtin.file:
+    path: "{{ remnanode_xray_log_archive_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Install host archive program
+  ansible.builtin.copy:
+    src: xray-archive.py
+    dest: /opt/remnanode/xray-archive.py
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install archive service
+  ansible.builtin.template:
+    src: remnanode-xray-archive.service.j2
+    dest: /etc/systemd/system/remnanode-xray-archive.service
+    mode: '0644'
+
+- name: Install archive timer
+  ansible.builtin.copy:
+    src: remnanode-xray-archive.timer
+    dest: /etc/systemd/system/remnanode-xray-archive.timer
+    mode: '0644'

@@ -1,7 +1,9 @@
 """Exercise role templates with synthetic records in disposable containers."""
 
 import argparse
+import gzip
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -62,13 +64,15 @@ def main():
         command("docker", "run", "--rm", "--network=none", "--entrypoint=/usr/bin/timeout", image_id,
                 "-k", "3", "45", "sh", "-ceu", (ROLE / "files/check-xray-log.sh").read_text(),
                 "check", template.render(values))
-        logs, run = root / "logs", root / "run"
+        logs, run, archive = root / "logs", root / "run", root / "archive"
         logs.mkdir(mode=0o700)
+        archive.mkdir(mode=0o700)
         run.write_text(template.render(values, remnanode_xray_log_rotate_bytes=4096), encoding="utf-8")
         run.chmod(0o755)
         expected = []
         for starts in (2, 1):
             cid = command("docker", "create", "--network=none", "--entrypoint=/bin/sh",
+                          "--user", f"{os.getuid()}:{os.getgid()}",
                           "--env", "S6_KEEP_ENV=1", "--env", "PATH=/command:/usr/bin:/bin",
                           "--mount", f"type=bind,source={run},target={RUN},readonly",
                           "--mount", f"type=bind,source={logs},target={LOGS}", image_id, "-ceu",
@@ -81,13 +85,19 @@ def main():
                     command("docker", "exec", "-i", cid, "sh", "-ceu",
                             "while ! test -p /tmp/input; do sleep 0.1; done; cat > /tmp/input",
                             input="\n".join(batch) + "\n")
-                    for attempt in range(50):
-                        if subprocess.run(["docker", "exec", cid, "grep", "-Fqx", batch[-1], LOGS + "/current"]).returncode == 0:
+                    for _ in range(50):
+                        if any(batch[-1] in p.read_text().splitlines() for p in [*logs.glob("@*.s"), logs / "current"] if p.is_file()):
                             break
                         time.sleep(0.1)
-                    history = command("docker", "exec", cid, "sh", "-ceu",
-                                      "cd /var/log/xray; for f in @*.s; do gzip -dc \"$f\"; done; cat current")
-                    assert history.splitlines() == expected
+                    else:
+                        raise AssertionError("Logger did not write the final synthetic record")
+                    command(sys.executable, str(ROLE / "files/xray-archive.py"), str(logs), str(archive), "1", "512", "10000000")
+                    history = []
+                    for path in sorted(archive.glob("@*.gz")):
+                        with gzip.open(path, "rt") as block:
+                            history.extend(block.read().splitlines())
+                    assert history and not list(logs.glob("@*.s"))
+                    assert history + (logs / "current").read_text().splitlines() == expected
             finally:
                 command("docker", "stop", cid)
                 command("docker", "rm", cid)

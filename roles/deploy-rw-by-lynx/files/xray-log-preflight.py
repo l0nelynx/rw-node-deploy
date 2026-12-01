@@ -26,12 +26,26 @@ def docker(*args):
     return subprocess.check_output(["docker", *args], text=True)
 
 
-def check_sources(logs, run):
-    for path in (logs, run):
+def check_sources(logs, run, archive):
+    for path in (logs, run, archive):
         require(path.is_absolute() and path.resolve() == path and path != Path("/"),
                 f"Use a dedicated absolute path without symlinks: {path}")
     require(logs != run and logs not in run.parents and run not in logs.parents,
             "Use separate paths for the logger and its history")
+    for path in (logs, run, PROJECT / "xray-archive.py"):
+        require(archive != path and archive not in path.parents and path not in archive.parents,
+                "Use a separate, dedicated host archive directory")
+    require(run != PROJECT / "xray-archive.py", "Logger path conflicts with the host archiver")
+    if archive.exists():
+        require(archive.is_dir(), f"Expected an archive directory: {archive}")
+        for entry in archive.iterdir():
+            try:
+                mode = entry.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            require(stat.S_ISREG(mode) and (entry.name == ".xray-archive.tmp" or
+                    (entry.suffix == ".gz" and ARCHIVE.fullmatch(entry.stem))),
+                    f"Unexpected contents in {archive}. Choose a dedicated archive directory.")
     require(run.parent.is_dir(), f"Create the logger's parent directory: {run.parent}")
     if run.exists():
         require(run.is_file() and run.stat().st_nlink == 1 and run.stat().st_size < 4096
@@ -125,36 +139,43 @@ def backup_size(container, paths):
     return size
 
 
-def check_space(logs, budget, rotate, reserve, backup):
-    current_fs = next(p for p in (logs, *logs.parents) if p.exists())
-    fs_type = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "-T", current_fs], text=True).strip()
-    require(fs_type not in ("tmpfs", "ramfs"), f"{logs} needs a persistent filesystem")
-    archived = 0
-    for path in logs.glob("@*"):
-        if ARCHIVE.fullmatch(path.name):
+def check_space(logs, archive, queue_budget, budget, rotate, reserve, backup):
+    # A queue, archive, backup, Docker and OS can share a device or live apart.
+    by_device = {}
+
+    def account(path, growth):
+        mount = next(p for p in (path, *path.parents) if p.exists())
+        device = mount.stat().st_dev
+        by_device[device] = (mount, by_device.get(device, (None, reserve))[1] + growth)
+
+    for directory, cap, work, suffix in ((logs, queue_budget, 2 * rotate, ""), (archive, budget, 2 * rotate, ".gz")):
+        mount = next(p for p in (directory, *directory.parents) if p.exists())
+        fs_type = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "-T", mount], text=True).strip()
+        require(fs_type not in ("tmpfs", "ramfs"), f"{directory} needs a persistent filesystem")
+        used = 0
+        for path in directory.glob("@*" + suffix):
+            if not ARCHIVE.fullmatch(path.stem if suffix else path.name):
+                continue
             try:
-                archived += path.stat().st_size
+                used += path.stat().st_size
             except FileNotFoundError:
                 continue
-    required = max(0, budget - archived) + 3 * rotate + reserve
-    if current_fs.stat().st_dev == PROJECT.stat().st_dev:
-        required += backup
-    else:
-        require(shutil.disk_usage(PROJECT).free >= backup + reserve,
-                f"Insufficient space on {PROJECT} for migration and system reserve")
-    free = shutil.disk_usage(current_fs).free
-    require(free >= required, f"{current_fs}: need {required} free bytes, have {free}")
-    for path in ("/", docker("info", "--format", "{{.DockerRootDir}}").strip()):
-        require(shutil.disk_usage(path).free >= reserve, f"Insufficient system reserve on {path}")
+        account(directory, max(0, cap - used) + work)
+    account(PROJECT, backup)
+    account(Path("/"), 0)
+    account(Path(docker("info", "--format", "{{.DockerRootDir}}").strip()), 0)
+    for path, required in by_device.values():
+        free = shutil.disk_usage(path).free
+        require(free >= required, f"{path}: need {required} free bytes, have {free}")
 
 
 def main():
-    logs, run, container, budget, rotate, reserve, extra = sys.argv[1:]
-    logs, run = Path(logs), Path(run)
-    check_sources(logs, run)
+    logs, run, container, budget, rotate, reserve, extra, archive, queue_budget = sys.argv[1:]
+    logs, run, archive = Path(logs), Path(run), Path(archive)
+    check_sources(logs, run, archive)
     check_project_mounts(logs, run)
     paths = migration_paths(container, logs, run, json.loads(extra))
-    check_space(logs, int(budget), int(rotate), int(reserve), backup_size(container, paths))
+    check_space(logs, archive, int(queue_budget), int(budget), int(rotate), int(reserve), backup_size(container, paths))
     print(json.dumps(paths))
 
 

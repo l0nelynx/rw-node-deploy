@@ -8,6 +8,8 @@
   loop:
     - {name: rotate_bytes, value: "{{ remnanode_xray_log_rotate_bytes }}", minimum: 4096, maximum: 268435455}
     - {name: max_archives, value: "{{ remnanode_xray_log_max_archives }}", minimum: 1, maximum: 4294967295}
+    - {name: queue_files, value: "{{ remnanode_xray_log_queue_files }}", minimum: 1, maximum: 4294967295}
+    - {name: queue_bytes, value: "{{ remnanode_xray_log_queue_bytes }}", minimum: "{{ remnanode_xray_log_rotate_bytes }}", maximum: 18446744073709551615}
     - name: max_archive_bytes
       value: "{{ remnanode_xray_log_max_archive_bytes }}"
       # Allow for gzip overhead on an incompressible block.
@@ -24,6 +26,7 @@
   ansible.builtin.assert:
     that:
       - remnanode_xray_log_dir is match('^/([a-zA-Z0-9_.-]+/)+[a-zA-Z0-9_.-]+$')
+      - remnanode_xray_log_archive_dir is match('^/([a-zA-Z0-9_.-]+/)+[a-zA-Z0-9_.-]+$')
       - remnanode_xray_log_run_path is match('^/([a-zA-Z0-9_.-]+/)+[a-zA-Z0-9_.-]+$')
       - remnanode_xray_log_legacy_paths is sequence
       - remnanode_xray_log_legacy_paths is not string
@@ -65,13 +68,14 @@
       {{ remnanode_previous.container.Id | default('') | quote }} {{ remnanode_xray_log_max_archive_bytes | int }}
       {{ remnanode_xray_log_rotate_bytes | int }} {{ remnanode_xray_log_reserve_bytes | int }}
       {{ remnanode_xray_log_legacy_paths | to_json | quote }}
+      {{ remnanode_xray_log_archive_dir | quote }} {{ remnanode_xray_log_queue_bytes | int }}
     executable: python3
   register: remnanode_log_preflight
   changed_when: false
   check_mode: false
   when: not ansible_check_mode or remnanode_project.stat.exists
 
-- name: Test stock wiring, rotation, gzip, continuity and pruning on exact image IDs
+- name: Test stock wiring, rotation, continuity and queue pruning on exact image IDs
   ansible.builtin.command:
     argv:
       - docker

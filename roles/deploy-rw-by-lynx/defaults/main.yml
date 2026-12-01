@@ -12,6 +12,9 @@ custom_core_url: https://github.com/Jolymmiles/Xray-core/releases/latest/downloa
 docker_pull_policy: always
 remnanode_xray_log_enabled: true
 remnanode_xray_log_dir: /var/log/remnanode
+remnanode_xray_log_archive_dir: "{{ remnanode_xray_log_dir }}-archive"
+remnanode_xray_log_queue_files: 32
+remnanode_xray_log_queue_bytes: 1073741824
 remnanode_xray_log_run_path: /opt/remnanode/xray-log-run
 remnanode_xray_log_rotate_bytes: 67108864
 remnanode_xray_log_max_archives: 512

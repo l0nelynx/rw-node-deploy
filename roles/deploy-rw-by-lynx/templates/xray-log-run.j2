@@ -2,8 +2,7 @@
 # Managed by deploy-rw-by-lynx.
 umask 077
 exec /command/s6-log -b \
-    n{{ remnanode_xray_log_max_archives | int }} \
+    n{{ remnanode_xray_log_queue_files | int }} \
     s{{ remnanode_xray_log_rotate_bytes | int }} \
-    S{{ remnanode_xray_log_max_archive_bytes | int }} \
-    '!nice -n {{ remnanode_xray_log_nice | int }} gzip -{{ remnanode_xray_log_gzip_level | int }}n' \
+    S{{ remnanode_xray_log_queue_bytes | int }} \
     /var/log/xray

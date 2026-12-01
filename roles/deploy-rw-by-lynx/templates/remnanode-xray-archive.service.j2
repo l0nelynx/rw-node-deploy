@@ -1,0 +1,9 @@
+[Unit]
+Description=Archive completed Remnanode Xray logs
+RequiresMountsFor={{ remnanode_xray_log_dir }} {{ remnanode_xray_log_archive_dir }}
+
+[Service]
+Type=oneshot
+UMask=0077
+Nice={{ remnanode_xray_log_nice | int }}
+ExecStart=/usr/bin/python3 /opt/remnanode/xray-archive.py {{ remnanode_xray_log_dir }} {{ remnanode_xray_log_archive_dir }} {{ remnanode_xray_log_gzip_level | int }} {{ remnanode_xray_log_max_archives | int }} {{ remnanode_xray_log_max_archive_bytes | int }}

@@ -539,3 +539,50 @@
     - name: Require expected Cloudflare HTTP rejection
       ansible.builtin.assert:
         that: cf_http_error_rejected | default(false)
+
+- name: Exercise the host archive timer independently of the mock node image
+  hosts: all
+  become: true
+  vars:
+    remnanode_xray_log_dir: /opt/rw-test/archive-queue
+    remnanode_xray_log_archive_dir: /opt/rw-test/archive-history
+    sample: '@400000000000000000000001.s'
+  tasks:
+    - name: Create a synthetic rotation queue
+      ansible.builtin.file:
+        path: "{{ remnanode_xray_log_dir }}"
+        state: directory
+        mode: '0700'
+
+    - name: Write a completed synthetic rotation
+      ansible.builtin.copy:
+        dest: "{{ remnanode_xray_log_dir }}/{{ sample }}"
+        content: "timer test\n"
+        mode: '0600'
+
+    - name: Install production archive helper and unit files
+      ansible.builtin.include_role:
+        name: deploy-rw-by-lynx
+        tasks_from: install_xray_archive
+
+    - name: Start the archive timer
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+        name: remnanode-xray-archive.timer
+        state: started
+        enabled: true
+
+    - name: Wait for timer-triggered compression
+      ansible.builtin.wait_for:
+        path: "{{ remnanode_xray_log_archive_dir }}/{{ sample }}.gz"
+        timeout: 90
+
+    - name: Read synthetic archive
+      ansible.builtin.command:
+        argv: [gzip, -dc, "{{ remnanode_xray_log_archive_dir }}/{{ sample }}.gz"]
+      register: archive_result
+      changed_when: false
+
+    - name: Verify the timer kept the sample
+      ansible.builtin.assert:
+        that: archive_result.stdout == 'timer test'

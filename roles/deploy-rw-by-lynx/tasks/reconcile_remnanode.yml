@@ -66,6 +66,22 @@
         chdir: /opt/remnanode
       changed_when: false
 
+    - name: Prepare archive service and collect old blocks before applying new queue limits
+      when: remnanode_xray_log_enabled | bool
+      block:
+        - name: Install archive files
+          ansible.builtin.import_tasks: install_xray_archive.yml
+
+        - name: Load archive unit definitions
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
+        - name: Drain existing finalized blocks before replacing the logger
+          ansible.builtin.systemd_service:
+            name: remnanode-xray-archive.service
+            state: started
+          when: remnanode_log_run is changed
+
     - name: Detect an older bind-mounted script after an interrupted deployment
       ansible.builtin.command:
         argv: [docker, exec, "{{ remnanode_previous.container.Id }}", sha1sum, /etc/s6-overlay/s6-rc.d/xray-log/run]

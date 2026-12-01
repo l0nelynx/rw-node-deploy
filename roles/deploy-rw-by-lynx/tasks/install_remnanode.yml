@@ -245,9 +245,31 @@
   ansible.builtin.import_tasks: reconcile_remnanode.yml
   when: not ansible_check_mode
 
+- name: Look for installed archive timer
+  ansible.builtin.stat:
+    path: /etc/systemd/system/remnanode-xray-archive.timer
+  register: remnanode_archive_timer
+
+- name: Schedule host compression while persistent logging is enabled
+  ansible.builtin.systemd_service:
+    name: remnanode-xray-archive.timer
+    enabled: "{{ remnanode_xray_log_enabled | bool }}"
+    state: "{{ 'started' if remnanode_xray_log_enabled | bool else 'stopped' }}"
+  when: remnanode_archive_timer.stat.exists
+
+- name: Stop any active archive job on rollback
+  ansible.builtin.systemd_service:
+    name: remnanode-xray-archive.service
+    state: stopped
+  when: remnanode_archive_timer.stat.exists and not remnanode_xray_log_enabled | bool
+
 - name: Preview configuration changes in an existing project
   when: ansible_check_mode and remnanode_project.stat.exists
   block:
+    - name: Preview archive files
+      ansible.builtin.import_tasks: install_xray_archive.yml
+      when: remnanode_xray_log_enabled | bool
+
     - name: Predict private history directory changes
       ansible.builtin.file:
         path: "{{ remnanode_xray_log_dir }}"
