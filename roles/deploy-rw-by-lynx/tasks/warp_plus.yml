@@ -1,10 +1,10 @@
 # ── WARP+ key pool ────────────────────────────────────────────
-# Порядок выбора ключа для хоста:
-#   1. per-host переменная warp_plus (если задана в inventory)
-#   2. общий пул из {{ playbook_dir }}/warp_plus.json (gitignored)
-# Ключ не инвалидируется автоматически: ошибка обновления может быть временной.
-# Пул читается всеми хостами (одинаковое содержимое), а записывается ОДИН раз
-# в конце через run_once — это исключает гонку без serial.
+# Try WARP+ keys in this order:
+#   1. The host's warp_plus inventory variable, if set.
+#   2. The shared pool in {{ playbook_dir }}/warp_plus.json (ignored by Git).
+# An update can fail transiently, so a failed attempt leaves the key eligible for reuse.
+# All hosts read the same pool. A single run_once task writes the combined results
+# at the end to avoid concurrent writes when hosts run in parallel.
 
 - name: Check for project-root warp_plus.json pool
   ansible.builtin.stat:
@@ -21,8 +21,8 @@
   when: warp_pool_stat.stat.exists
   no_log: true
 
-# Нормализуем: заполняем отсутствующие поля (used_on, still_valid).
-# Обращаемся к warp_pool_raw['keys'] через скобки — .keys конфликтует с методом dict.
+# Supply defaults for missing used_on and still_valid fields.
+# Use warp_pool_raw['keys'] because attribute lookup can resolve to the dict.keys method.
 - name: Reset normalized WARP key pool
   ansible.builtin.set_fact:
     warp_pool_keys: []
@@ -37,7 +37,7 @@
   when: warp_pool_stat.stat.exists
   no_log: true
 
-# Требование: сначала проверяем валидность текущего ключа на сервере.
+# Check the key already active on the host before trying a replacement.
 - name: Check current WARP account type
   ansible.builtin.shell: |
     set -o pipefail
@@ -86,7 +86,7 @@
   when: not warp_plus_done
   no_log: true
 
-# Регенерация конфига только если ключ реально сменился.
+# Regenerate the configuration only when the key changes.
 - name: Reconfigure WARP after key change
   when: warp_applied_key | length > 0
   no_log: true
@@ -131,11 +131,10 @@
     name: wg-quick@warp
     state: started
 
-# ── Персистентность пула ──────────────────────────────────────
-# Пишем ОДИН раз (run_once), объединяя результаты всех хостов из hostvars через
-# шаблон. run_once срабатывает на первом хосте, реально выполнившем include
-# (проверено эмпирически — не на пропустившем по when), поэтому warp_pool_keys
-# там определён. Работает и с --limit, в отличие от отдельного play на localhost.
+# Save the shared key pool.
+# The template merges results from hostvars. run_once writes the pool from the first
+# host that executed the include, where warp_pool_keys is defined.
+# Keeping the write in the same play also lets it run when --limit excludes localhost.
 - name: Persist updated warp_plus.json pool
   ansible.builtin.template:
     src: warp_plus.json.j2

@@ -48,14 +48,14 @@ firewall_bad_tcp_log_burst: 10
 firewall_lock_timeout: 30
 firewall_rollback_timeout: 120
 
-# WARP watchdog: как часто (в минутах) проверять свежесть handshake интерфейса warp.
-# Переопределяется в inventory (per-host или в [all:vars]).
+# Interval in minutes between WireGuard handshake checks on the warp interface.
+# Override per host or in [all:vars].
 warp_watchdog: 10
 warp_watchdog_enabled: "{{ install_warp | bool }}"
 
-# Панель управления (SSH/API ноды): порт открывается ТОЛЬКО для panel_control_ip.
-# panel_control_port — порт (по умолчанию 2222, как было захардкожено ранее).
-# panel_control_ip — доверенный IP или список IP; ЗАДАЁТСЯ в inventory.
-#   Если panel_control_ip не задан — порт не открывается (закрыт по умолчанию).
+# Only the addresses in panel_control_ip may reach the node's control port.
+# panel_control_port defaults to 2222, the port used by earlier deployments.
+# Set panel_control_ip in the inventory to a trusted IP address or a list of addresses.
+# The control port stays closed when panel_control_ip is unset.
 panel_control_port: 2222
-# panel_control_ip: 1.2.3.4          # или список: [1.2.3.4, 5.6.7.8]
+# panel_control_ip: 1.2.3.4          # or a list: [1.2.3.4, 5.6.7.8]

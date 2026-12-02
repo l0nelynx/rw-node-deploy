@@ -1,4 +1,4 @@
-# group_vars/all/vars.yml (обычный, в git)
+# Shared inventory variables tracked in Git.
 ansible_python_interpreter: auto_silent
 #cf_token: "{{ vault_cf_token }}"
 #cf_zone_id: "{{ vault_cf_zone_id }}"

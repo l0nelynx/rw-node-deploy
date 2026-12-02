@@ -1,5 +1,5 @@
 ---
-# Play 1: Bootstrap — установить сервисный ключ на новые хосты
+# Play 1 installs the service SSH key on new hosts.
 - name: Bootstrap SSH service key
   hosts: webservers
   gather_facts: false
@@ -7,7 +7,7 @@
   any_errors_fatal: true
   vars:
     service_key_path: "~/.ssh/id_ed25519"
-    # Если root_pass задан — подключаемся по паролю, иначе по мастер-ключу {{master_key}}
+    # Use password authentication if root_pass is set. Otherwise, use {{master_key}}.
     ansible_password: "{{ root_pass | default(omit) }}"
     ansible_ssh_private_key_file: >-
       {{
@@ -23,7 +23,7 @@
         name: deploy-rw-by-lynx
         tasks_from: install_keys.yml
 
-# Play 2: WARP — устанавливается только на хостах с install_warp=true
+# Play 2 installs WARP on hosts with install_warp=true.
 - name: Install WARP
   hosts: webservers
   become: true
@@ -54,8 +54,8 @@
         tasks_from: warp_endpoint
       when: install_warp | default(false) | bool
 
-    # WARP+ — пробуем per-host ключ (warp_plus), затем общий пул warp_plus.json.
-    # Вся логика вынесена в роль, чтобы переиспользовать переменные и шаблоны.
+    # Try the host's WARP+ key first, then the shared pool in warp_plus.json.
+    # The role shares variables and templates across hosts.
     - name: Apply WARP+ from key pool
       ansible.builtin.include_role:
         name: deploy-rw-by-lynx
@@ -68,14 +68,14 @@
         tasks_from: warp_endpoint
       when: install_warp | default(false) | bool
 
-    # Watchdog: перезапускает интерфейс warp при устаревшем handshake.
+    # Restart the warp interface when its WireGuard handshake goes stale.
     - name: Setup WARP watchdog
       ansible.builtin.include_role:
         name: deploy-rw-by-lynx
         tasks_from: warp_watchdog
       when: install_warp | default(false) | bool
 
-# Play 3: Основной деплой — всегда по сервисному ключу
+# Play 3 uses the service SSH key for the main deployment.
 - name: Deploy Remnawave Node
   hosts: webservers
   become: true

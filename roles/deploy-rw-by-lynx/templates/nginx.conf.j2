@@ -40,7 +40,7 @@ stream {
         server 127.0.0.1:8443;
     }
 
-    # ── Внешний listener ──
+    # Public listener
     server {
         listen 443 fastopen=256 reuseport;
         ssl_preread on;
@@ -56,7 +56,7 @@ stream {
 #        proxy_pass tcp_to_xray_03;
 #    }
 
-    # ── Промежуточные блоки для субдоменов ──
+    # Intermediate server blocks for the subdomains
 {% for sub in subdomains %}
 {% if sub.pp %}
 {% else %}
